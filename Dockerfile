@@ -10,7 +10,7 @@ COPY tools/ ./
 RUN go build -o /usr/local/go/bin/go-mod-replacer ./go-mod-replacer
 
 FROM alpine:3.24 as trivy-amd64
-ARG TRIVY_VERSION=0.76.2
+ARG TRIVY_VERSION=0.77.0
 RUN set -ex; \
     TRIVY_TARBALL="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"; \
     TRIVY_SHA256="bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf"; \
@@ -20,7 +20,7 @@ RUN set -ex; \
     mv trivy /usr/local/bin
 
 FROM alpine:3.24 as trivy-arm64
-ARG TRIVY_VERSION=0.76.2
+ARG TRIVY_VERSION=0.77.0
 RUN set -ex; \
     TRIVY_TARBALL="trivy_${TRIVY_VERSION}_Linux-ARM64.tar.gz"; \
     TRIVY_SHA256="ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3"; \

@@ -9,9 +9,11 @@ for exe in "${@}"; do
         echo "$exe: file not found" >&2
         exit 1
     fi
-    
-    if [ $(go tool nm ${exe} | grep Cfunc__goboringcrypto | wc -l) -eq 0 ]; then
-        echo "${exe}: missing goboring symbols" >&2
+
+    # Verify the binary was built with the native Go FIPS 140-3 Cryptographic
+    # Module (GOFIPS140), rather than BoringCrypto/goboring symbols.
+    if ! go version -m "${exe}" | grep -qE '^[[:space:]]*build[[:space:]]+GOFIPS140='; then
+        echo "${exe}: missing GOFIPS140 build info" >&2
         exit 1
     fi
 done

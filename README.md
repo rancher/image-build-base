@@ -1,6 +1,6 @@
 # rancher/hardened-build-base
 
-This repository holds the Dockerfiles and builds scripts for [rancher/hardened-build-base](https://hub.docker.com/r/rancher/hardened-build-base) Docker images. The `x86_64` image contains a Go compiler with FIPS 140-2 compliant crypto module, [GoBoring](https://github.com/golang/go/tree/dev.boringcrypto/misc/boring), used for [compiling rke2 components](https://docs.rke2.io/security/fips_support/#fips-support-in-cluster-components).
+This repository holds the Dockerfiles and builds scripts for [rancher/hardened-build-base](https://hub.docker.com/r/rancher/hardened-build-base) Docker images. The image contains a Go compiler and selects the FIPS 140-3 validated [Go Cryptographic Module](https://go.dev/doc/security/fips140) via the `GOFIPS140` build variable, used for [compiling rke2 components](https://docs.rke2.io/security/fips_support/#fips-support-in-cluster-components).
 
 Supported architectures
 
@@ -62,4 +62,4 @@ script invocation with `go-mod-replacer` to enable the global policy.
 
 ### Versioning
 
-Starting from v1.19.0 dev.boringcrypto branch has been moved to the main branch behind GOEXPERIMENT variable, so the image-build-base will be adding `GOEXPERIMENT=boringcrypto` to `scripts/go-build-static.sh` script, however the build will still retain the same versionining using the `<Go version>b<BoringCrypto version>` pattern.
+Starting with Go 1.24, the toolchain natively supports FIPS 140-3 compliance via the `GOFIPS140` build variable, which selects and links in a specific (optionally CMVP-validated) version of the Go Cryptographic Module. `scripts/go-build-static.sh` sets `GOFIPS140=certified` by default, which always resolves to the latest CMVP-validated module version. This replaces the previous `GOEXPERIMENT=boringcrypto`/GoBoring approach, which required cgo linkage against a vendored BoringSSL. The build will still retain the same versioning using the `<Go version>b<build number>` pattern.

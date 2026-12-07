@@ -205,6 +205,26 @@ func TestWorkspaceRaisesLowerVersionPin(t *testing.T) {
 	}
 }
 
+func TestWorkspaceReplacementOverridesMember(t *testing.T) {
+	for _, test := range []struct {
+		name, workPin, member string
+		want                  []string
+	}{
+		{name: "newer workspace pin preserved", workPin: "v0.57.0", member: "golang.org/x/crypto v0.54.0"},
+		{name: "older workspace pin raised", workPin: "v0.54.0", member: "../crypto", want: []string{"-replace=golang.org/x/crypto=golang.org/x/crypto@v0.56.0"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			directory := t.TempDir()
+			writeFile(t, filepath.Join(directory, "go.work"), "go 1.26.0\nuse ./first\nreplace golang.org/x/crypto => golang.org/x/crypto "+test.workPin+"\n")
+			writeFile(t, filepath.Join(directory, "first/go.mod"), "module example.com/first\ngo 1.22.0\nrequire golang.org/x/crypto v0.57.0\nreplace golang.org/x/crypto => "+test.member+"\n")
+			got, err := plan(testPolicy(), directory, filepath.Join(directory, "missing"), "go1.26.9", true)
+			if err != nil || !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("workspace plan = %v, error = %v, want %v", got, err, test.want)
+			}
+		})
+	}
+}
+
 func TestWorkspacePreservesNewerRequirement(t *testing.T) {
 	for _, order := range []string{"./older\n ./newer", "./newer\n ./older"} {
 		t.Run(order, func(t *testing.T) {

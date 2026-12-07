@@ -116,6 +116,7 @@ func plan(currentPolicy policy, directory, overrides, goVersion string, workspac
 		return nil, err
 	}
 	pinned := make(map[string]string)
+	shadowed := make(map[string]bool)
 	paths := []string{filepath.Join(directory, "go.mod")}
 	if workspace {
 		path := filepath.Join(directory, "go.work")
@@ -137,6 +138,9 @@ func plan(currentPolicy policy, directory, overrides, goVersion string, workspac
 		}
 		for _, replacement := range work.Replace {
 			recordReplacement(replacement, selected, pinned)
+			if replacement.Old.Version == "" {
+				shadowed[replacement.Old.Path] = true
+			}
 		}
 	}
 	versions := make(map[string]string)
@@ -156,7 +160,10 @@ func plan(currentPolicy policy, directory, overrides, goVersion string, workspac
 			}
 		}
 		for _, replacement := range file.Replace {
-			recordReplacement(replacement, selected, pinned)
+			// Unversioned go.work replacements override member replacements.
+			if !shadowed[replacement.Old.Path] {
+				recordReplacement(replacement, selected, pinned)
+			}
 		}
 	}
 	names := make([]string, 0, len(currentPolicy.Modules))

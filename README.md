@@ -12,6 +12,25 @@ Supported architectures
 TAG=v1.20.3b1 make
 ```
 
+### Opt in to native Go FIPS 140-3
+
+By default, `go-build-static.sh` still uses BoringCrypto with cgo. To opt in
+for a downstream image, set `GOFIPS140` on the build command and replace the
+BoringCrypto check with `go-assert-fips.sh`. Keep the separate static-link check:
+
+```dockerfile
+RUN GOFIPS140=certified go-build-static.sh -o /usr/local/bin/my-app ./cmd/my-app
+RUN go-assert-fips.sh /usr/local/bin/my-app && go-assert-static.sh /usr/local/bin/my-app
+```
+
+The only accepted values are `v1.0.0`, `v1.26.0`, and `certified`. Unset
+`GOFIPS140` to use BoringCrypto; an explicitly empty value is invalid. See [Go's FIPS 140-3 documentation](https://go.dev/doc/security/fips140) for toolchain compatibility and certification details.
+
+The native path defaults to `CGO_ENABLED=0`. Set `CGO_ENABLED=1` explicitly
+if the application needs cgo. 
+
+GOFIPS140 and GOEXPERIMENT=boringcrypto are mutually exclusive.
+
 ### Go Module Overrides
 
 The image includes `go-mod-replacer` and the policy from

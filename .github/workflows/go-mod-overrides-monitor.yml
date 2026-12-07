@@ -1,0 +1,80 @@
+name: Monitor go-mod-replacer global overrides
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: go-mod-overrides-monitor
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    name: Dispatch go-mod-replacer policy updates
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TARGET_BRANCH: master
+    steps:
+      - name: Check out the target branch
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ env.TARGET_BRANCH }}
+
+      - name: Validate Copilot credentials
+        env:
+          COPILOT_AGENT_TOKEN: ${{ secrets.COPILOT_AGENT_TOKEN }}
+        run: |
+          if [[ -z "$COPILOT_AGENT_TOKEN" ]]; then
+            echo "::error::COPILOT_AGENT_TOKEN must be a fine-grained PAT or GitHub App user token with Agent tasks read/write permission."
+            exit 1
+          fi
+
+      - name: Discover global_overrides.json actions
+        id: discover
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Fine-grained PAT with read/write access to Agent tasks.
+          COPILOT_AGENT_TOKEN: ${{ secrets.COPILOT_AGENT_TOKEN }}
+        run: |
+          python3 .github/scripts/go_mod_overrides_monitor.py \
+            --policy global_overrides.json \
+            --output "$RUNNER_TEMP/go-mod-overrides-actions.json"
+          echo "count=$(jq 'length' "$RUNNER_TEMP/go-mod-overrides-actions.json")" >> "$GITHUB_OUTPUT"
+
+      - name: Dispatch Copilot assessments
+        if: steps.discover.outputs.count != '0'
+        env:
+          GH_TOKEN: ${{ secrets.COPILOT_AGENT_TOKEN }}
+        run: |
+          set -o errexit
+          set -o nounset
+          set -o pipefail
+
+          jq -r '.[] | @base64' "$RUNNER_TEMP/go-mod-overrides-actions.json" |
+            while IFS= read -r encoded; do
+              record="$(printf '%s' "$encoded" | base64 --decode)"
+              key="$(jq -r '.key' <<<"$record")"
+              safe_name="$(printf '%s' "$key" | tr -c 'A-Za-z0-9._-' '_')"
+              jq -r '.prompt' <<<"$record" > "$RUNNER_TEMP/${safe_name}.md"
+
+              jq -n \
+                --arg prompt "$(cat "$RUNNER_TEMP/${safe_name}.md")" \
+                '{
+                  prompt: $prompt,
+                  base_ref: env.TARGET_BRANCH,
+                  create_pull_request: true,
+                  model: "claude-sonnet-5"
+                }' |
+                gh api \
+                  --method POST \
+                  -H "Accept: application/vnd.github+json" \
+                  -H "X-GitHub-Api-Version: 2026-03-10" \
+                  "/agents/repos/${GITHUB_REPOSITORY}/tasks" \
+                  --input -
+            done

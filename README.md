@@ -79,6 +79,50 @@ edits `go.work`, skips tidy, and runs `go work vendor` if a vendor directory exi
 unmigrated repositories and only applies their local overrides. Replace that
 script invocation with `go-mod-replacer` to enable the global policy.
 
+#### Automated policy monitoring
+
+[.github/workflows/go-mod-overrides-monitor.yml](.github/workflows/go-mod-overrides-monitor.yml)
+runs daily (and on demand via `workflow_dispatch`) to keep
+[global_overrides.json](global_overrides.json) current. It dispatches one
+Copilot agent task per finding, each opening a single, focused PR; it never
+edits the policy file directly. The dispatch mechanism mirrors
+[rancher/ingress-nginx's nginx-cve-monitor.yml](https://github.com/rancher/ingress-nginx/blob/hardened-nginx-1.15.x/.github/workflows/nginx-cve-monitor.yml)
+and requires the same `COPILOT_AGENT_TOKEN` secret (a fine-grained PAT or
+GitHub App user token with Agent tasks read/write permission).
+
+The monitor only ever acts on modules already listed in
+`global_overrides.json` today (`golang.org/x/net`, `golang.org/x/text`,
+`golang.org/x/crypto`, `google.golang.org/grpc`,
+`github.com/go-jose/go-jose/v4`, and `github.com/klauspost/compress` as of
+this writing). Widening that watchlist to other modules is a manual decision
+and a natural follow-up, not something this automation does on its own.
+
+For each watchlisted module, [.github/scripts/go_mod_overrides_monitor.py](.github/scripts/go_mod_overrides_monitor.py)
+checks [OSV.dev](https://osv.dev/) and builds up to three kinds of actions:
+
+- **Add/update**: a newer fixed advisory than the current `targetVersion`
+  bumps `targetVersion` and appends the new CVE id(s) to `cves` (existing
+  CVE ids are never dropped; de-duplication is case-insensitive).
+  `minimumGo` is recomputed from the target module's own `go.mod` at the new
+  version, never guessed.
+- **Remove (rejected/disputed)**: if OSV.dev marks a currently-listed CVE id
+  `withdrawn`, that CVE id is dropped from `cves`. If it was the module's
+  only CVE id, the whole entry is removed, since the schema forbids an empty
+  `cves` string.
+- **Remove (redundant)**: the monitor re-derives the list of consumer repos
+  that invoke `go-mod-replacer -local` via a live `org:rancher` code search
+  (never a hardcoded list) and resolves, for each one, the version of the
+  watchlisted module its upstream source actually requires. If every
+  consumer that imports the module already satisfies `targetVersion` on its
+  own, the override would never be applied by `plan()` and the whole module
+  entry is removed. This rule is conservative: a consumer whose required
+  version can't be read or parsed, or a module with no identifiable
+  importers at all, blocks the removal rather than allowing it.
+
+Every dispatched task is instructed to validate with `go build ./...` and
+`go test ./...` from `tools/go-mod-replacer` (updating `main_test.go`
+fixtures if needed) before opening its PR.
+
 ### Versioning
 
 Starting from v1.19.0 dev.boringcrypto branch has been moved to the main branch behind GOEXPERIMENT variable, so the image-build-base will be adding `GOEXPERIMENT=boringcrypto` to `scripts/go-build-static.sh` script, however the build will still retain the same versionining using the `<Go version>b<BoringCrypto version>` pattern.

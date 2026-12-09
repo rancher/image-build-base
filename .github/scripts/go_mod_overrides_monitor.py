@@ -53,6 +53,13 @@ GIT_CLONE_URL_PATTERN = re.compile(
 )
 TERMINAL_COPILOT_STATES = {"cancelled", "failed", "timed_out"}
 
+# Modules where every observed release has historically shipped at least one
+# security fix. For these, skip OSV.dev CVE scanning as the trigger and act
+# on any newer released version instead; the dispatched agent still looks up
+# and records the specific CVE id(s), since the policy schema forbids an
+# empty `cves` string.
+FAST_TRACK_MODULES = {"golang.org/x/net", "golang.org/x/text", "golang.org/x/crypto"}
+
 
 class Unresolved:
     """Sentinel: a consumer's requirement for a module could not be determined.
@@ -275,6 +282,21 @@ def fetch_minimum_go(module_name: str, version: str) -> str | None:
     return go_version if go_version.count(".") == 2 else f"{go_version}.0"
 
 
+def fetch_latest_version(module_name: str) -> str | None:
+    """Return the Go module proxy's latest known released version, if canonical."""
+    url = f"{GOPROXY_URL}/{escape_module_path(module_name)}/@latest"
+    result = request_json(url)
+    version = result.get("Version") if isinstance(result, dict) else None
+    if not version or semver_key(version) is None:
+        return None
+    return version
+
+
+def find_version_bump(entry: dict[str, str], latest_version: str) -> str | None:
+    """Return `latest_version` if it is newer than the entry's current targetVersion."""
+    return latest_version if semver_gt(latest_version, entry["targetVersion"]) else None
+
+
 # ---------------------------------------------------------------------------
 # Consumer discovery and "redundant override" detection
 # ---------------------------------------------------------------------------
@@ -477,6 +499,74 @@ In `global_overrides.json`, for the `"{module_name}"` entry:
     return {"key": key, "module": module_name, "type": "add", "prompt": prompt}
 
 
+def make_bump_action(module_name: str, entry: dict[str, str], target_version: str) -> dict[str, str]:
+    """Build a version-only bump action for a FAST_TRACK_MODULES entry.
+
+    No OSV.dev scan gates this: a newer released version is itself the
+    trigger. The dispatched agent still records the specific CVE id(s),
+    since the schema forbids an empty `cves` string.
+    """
+    key = f"{module_name}:bump:{target_version}"
+    minimum_go = fetch_minimum_go(module_name, target_version)
+    minimum_go_hint = (
+        f'`"{minimum_go}"` (read from `{module_name}`\'s `go.mod` at `{target_version}`)'
+        if minimum_go
+        else "read directly from the module's own `go.mod` `go` directive at the new version "
+        "(this script could not fetch it; do not guess)"
+    )
+    prompt = f"""<!-- go-mod-overrides-monitor: {key} -->
+
+A newer version of **`{module_name}`** is available than the policy's
+current `targetVersion` in `global_overrides.json`.
+
+## Why no CVE scan gated this
+
+`{module_name}` is fast-tracked: every release of `golang.org/x/net`,
+`golang.org/x/text`, and `golang.org/x/crypto` has historically shipped at
+least one security fix, so this automation checks only for a newer released
+version (via `https://proxy.golang.org/{module_name}/@latest`) rather than
+scanning OSV.dev first. You must still do the CVE lookup yourself below,
+since `global_overrides.json`'s schema forbids an empty `"cves"` string.
+
+## Evidence
+
+- Current policy: `targetVersion: {entry['targetVersion']}`, `cves: {entry['cves']}`
+- Latest released version per the Go module proxy: `{target_version}`
+
+## Required edit
+
+In `global_overrides.json`, for the `"{module_name}"` entry:
+- Set `"targetVersion"` to `"{target_version}"`.
+- Identify the CVE id(s) fixed between `{entry['targetVersion']}` and
+  `{target_version}` (check https://vuln.go.dev/ and
+  https://osv.dev/list?ecosystem=Go&q={urllib.parse.quote(module_name)}, and
+  the module's own release notes/commit history). Append them to `"cves"`,
+  de-duplicated case-insensitively, as a comma-separated string. Never
+  overwrite or drop an existing CVE id.
+- Set `"minimumGo"` to {minimum_go_hint}.
+
+## If you cannot find a CVE
+
+If you genuinely cannot identify any CVE fixed by this version bump after a
+thorough search, do not fabricate one and do not edit the policy file (an
+entry can never have an empty `"cves"` string). Instead, stop without
+opening a PR and report that finding.
+
+## Validation
+
+1. Confirm the edited `global_overrides.json` still satisfies `loadPolicy()` in
+   `tools/go-mod-replacer/main.go` (canonical semver `targetVersion`,
+   non-empty `cves`, valid `minimumGo`).
+2. From `tools/go-mod-replacer`, run `go build ./...` and `go test ./...`.
+   Update fixtures in `main_test.go` only if they reference this module's old
+   values.
+3. Open a PR against `master` summarizing the version bump, the CVE(s)
+   addressed, and the evidence above. Do not change any other module's
+   entry.
+"""
+    return {"key": key, "module": module_name, "type": "bump", "prompt": prompt}
+
+
 def make_remove_rejected_action(module_name: str, entry: dict[str, str], cve_id: str) -> dict[str, str]:
     key = f"{module_name}:remove-rejected:{cve_id}"
     remaining = [cve for cve in normalize_cves(entry["cves"]) if cve != cve_id]
@@ -617,10 +707,16 @@ def build_actions(policy: dict[str, dict[str, str]], org: str, github_token: str
     actions = []
     for module_name in sorted(policy):
         entry = policy[module_name]
-        vulns = query_osv_vulns(module_name)
-        update = find_update(module_name, entry, vulns)
-        if update:
-            actions.append(make_add_action(module_name, entry, update))
+        if module_name in FAST_TRACK_MODULES:
+            latest = fetch_latest_version(module_name)
+            target_version = find_version_bump(entry, latest) if latest else None
+            if target_version:
+                actions.append(make_bump_action(module_name, entry, target_version))
+        else:
+            vulns = query_osv_vulns(module_name)
+            update = find_update(module_name, entry, vulns)
+            if update:
+                actions.append(make_add_action(module_name, entry, update))
         for cve_id in find_rejected_cves(entry):
             actions.append(make_remove_rejected_action(module_name, entry, cve_id))
 

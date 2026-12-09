@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Unit tests for go_mod_overrides_monitor.py's pure decision logic.
 
-These tests intentionally avoid any network access: they exercise
-`normalize_cves`, `find_update`, and `find_redundant_modules` directly with
-in-memory fixtures, since those are the functions with real conditional
-logic worth protecting against regressions.
+These tests avoid network access by exercising pure decision functions
+(`normalize_cves`, `find_update`, `find_version_bump`, `find_redundant_modules`)
+directly with in-memory fixtures, and by mocking the one network call inside
+`make_bump_action` (`fetch_minimum_go`), since those are the functions with
+real conditional logic worth protecting against regressions.
 """
 
 import importlib.util
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 MODULE_PATH = Path(__file__).resolve().parent.parent / "go_mod_overrides_monitor.py"
 _spec = importlib.util.spec_from_file_location("go_mod_overrides_monitor", MODULE_PATH)
@@ -94,7 +96,37 @@ class FindUpdateTests(unittest.TestCase):
         self.assertIsNone(gmom.find_update("golang.org/x/net", entry, vulns))
 
 
-class FindRedundantModulesTests(unittest.TestCase):
+class FindVersionBumpTests(unittest.TestCase):
+    def test_bumps_when_newer_version_is_available(self):
+        entry = {"targetVersion": "v0.60.0", "cves": "CVE-2026-11111"}
+        self.assertEqual(gmom.find_version_bump(entry, "v0.65.0"), "v0.65.0")
+
+    def test_no_bump_when_latest_equals_target(self):
+        entry = {"targetVersion": "v0.65.0", "cves": "CVE-2026-11111"}
+        self.assertIsNone(gmom.find_version_bump(entry, "v0.65.0"))
+
+    def test_no_bump_when_latest_is_older(self):
+        entry = {"targetVersion": "v0.65.0", "cves": "CVE-2026-11111"}
+        self.assertIsNone(gmom.find_version_bump(entry, "v0.64.0"))
+
+
+class MakeBumpActionTests(unittest.TestCase):
+    def test_fast_track_modules_constant_matches_watchlist_intent(self):
+        self.assertEqual(
+            gmom.FAST_TRACK_MODULES,
+            {"golang.org/x/net", "golang.org/x/text", "golang.org/x/crypto"},
+        )
+
+    def test_key_is_version_scoped_not_cve_scoped(self):
+        entry = {"targetVersion": "v0.60.0", "cves": "CVE-2026-11111"}
+        with mock.patch.object(gmom, "fetch_minimum_go", return_value="1.26.0"):
+            action = gmom.make_bump_action("golang.org/x/net", entry, "v0.65.0")
+        self.assertEqual(action["key"], "golang.org/x/net:bump:v0.65.0")
+        self.assertEqual(action["type"], "bump")
+        self.assertIn('Set `"targetVersion"` to `"v0.65.0"`', action["prompt"])
+
+
+
     def setUp(self):
         self.policy = {
             "golang.org/x/net": {"targetVersion": "v0.62.0", "cves": "CVE-2026-X"},

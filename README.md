@@ -98,13 +98,23 @@ this writing). Widening that watchlist to other modules is a manual decision
 and a natural follow-up, not something this automation does on its own.
 
 For each watchlisted module, [.github/scripts/go_mod_overrides_monitor.py](.github/scripts/go_mod_overrides_monitor.py)
-checks [OSV.dev](https://osv.dev/) and builds up to three kinds of actions:
+builds up to three kinds of actions:
 
-- **Add/update**: a newer fixed advisory than the current `targetVersion`
-  bumps `targetVersion` and appends the new CVE id(s) to `cves` (existing
-  CVE ids are never dropped; de-duplication is case-insensitive).
-  `minimumGo` is recomputed from the target module's own `go.mod` at the new
-  version, never guessed.
+- **Fast-track version bump** (`golang.org/x/net`, `golang.org/x/text`,
+  `golang.org/x/crypto` only): every observed release of these three
+  modules has historically shipped at least one security fix, so no
+  OSV.dev scan gates the trigger. The monitor checks
+  `https://proxy.golang.org/<module>/@latest` and, if it's newer than the
+  current `targetVersion`, dispatches a bump directly. The dispatched agent
+  still looks up the specific CVE id(s) addressed by the new version and
+  appends them to `cves` (existing CVE ids are never dropped;
+  de-duplication is case-insensitive), since the schema forbids an empty
+  `cves` string; `minimumGo` is recomputed from the target module's own
+  `go.mod` at the new version, never guessed.
+- **Add/update** (all other watchlisted modules): a newer fixed advisory
+  on [OSV.dev](https://osv.dev/) than the current `targetVersion` bumps
+  `targetVersion` and appends the new CVE id(s) to `cves`, with the same
+  de-duplication and `minimumGo` recomputation as above.
 - **Remove (rejected/disputed)**: if OSV.dev marks a currently-listed CVE id
   `withdrawn`, that CVE id is dropped from `cves`. If it was the module's
   only CVE id, the whole entry is removed, since the schema forbids an empty

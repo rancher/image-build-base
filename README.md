@@ -60,8 +60,12 @@ lines. Other directives are rejected before any edits are applied.
 Local replacements are applied first and always take precedence. Global targets
 are best-effort minimum bumps for required modules below their policy target,
 skipping modules named in local replacements and modules with existing
-replacements. Declared versions at or above the target are preserved; workspace
-mode compares the highest requirement across its members. Dependency versions
+replacements. The exception is an unversioned `module => module vX.Y.Z` pin
+(for example inherited from an upstream `go.mod`): it is raised to the target
+when below it and preserved otherwise. Declared versions at or above the target
+are preserved; workspace mode compares the highest requirement across its
+members, and unversioned `go.work` replacements override member replacements
+of the same module. Dependency versions
 are read from requirements declared in `go.mod`, not the full transitive
 dependency graph.
 

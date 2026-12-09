@@ -95,11 +95,28 @@ func localModules(path string) (map[string]bool, error) {
 	return selected, err
 }
 
+// recordReplacement treats a replacement as an explicit pin to preserve, except
+// when it only pins the module to another version of itself. Those version pins
+// (for example inherited from an upstream go.mod) are recorded so the policy can
+// still raise them; the lowest pin is kept so a vulnerable one is never masked.
+func recordReplacement(replacement *modfile.Replace, selected map[string]bool, pinned map[string]string) {
+	name := replacement.Old.Path
+	if replacement.Old.Version != "" || replacement.New.Path != name || replacement.New.Version == "" {
+		selected[name] = true
+		return
+	}
+	if current, ok := pinned[name]; !ok || semver.Compare(replacement.New.Version, current) < 0 {
+		pinned[name] = replacement.New.Version
+	}
+}
+
 func plan(currentPolicy policy, directory, overrides, goVersion string, workspace bool) ([]string, error) {
 	selected, err := localModules(overrides)
 	if err != nil {
 		return nil, err
 	}
+	pinned := make(map[string]string)
+	shadowed := make(map[string]bool)
 	paths := []string{filepath.Join(directory, "go.mod")}
 	if workspace {
 		path := filepath.Join(directory, "go.work")
@@ -120,7 +137,10 @@ func plan(currentPolicy policy, directory, overrides, goVersion string, workspac
 			paths = append(paths, filepath.Join(moduleDir, "go.mod"))
 		}
 		for _, replacement := range work.Replace {
-			selected[replacement.Old.Path] = true
+			recordReplacement(replacement, selected, pinned)
+			if replacement.Old.Version == "" {
+				shadowed[replacement.Old.Path] = true
+			}
 		}
 	}
 	versions := make(map[string]string)
@@ -140,7 +160,10 @@ func plan(currentPolicy policy, directory, overrides, goVersion string, workspac
 			}
 		}
 		for _, replacement := range file.Replace {
-			selected[replacement.Old.Path] = true
+			// Unversioned go.work replacements override member replacements.
+			if !shadowed[replacement.Old.Path] {
+				recordReplacement(replacement, selected, pinned)
+			}
 		}
 	}
 	names := make([]string, 0, len(currentPolicy.Modules))
@@ -152,6 +175,9 @@ func plan(currentPolicy policy, directory, overrides, goVersion string, workspac
 	for _, name := range names {
 		entry := currentPolicy.Modules[name]
 		version, present := versions[name]
+		if pin, ok := pinned[name]; ok {
+			version = pin
+		}
 		if !present || selected[name] || semver.Compare(version, entry.TargetVersion) >= 0 {
 			continue
 		}

@@ -137,6 +137,13 @@ func TestPlan(t *testing.T) {
 		{name: "newer pseudo version", requirement: "v0.57.1-0.20261009000000-0123456789ab"},
 		{name: "absent dependency"},
 		{name: "upstream replacement preserved", requirement: "v0.52.0", replacement: "replace golang.org/x/crypto => ../crypto\n"},
+		{name: "upstream version pin below target raised", requirement: "v0.57.0", replacement: "replace golang.org/x/crypto => golang.org/x/crypto v0.54.0\n", want: true},
+		{name: "upstream version pin at target preserved", requirement: "v0.52.0", replacement: "replace golang.org/x/crypto => golang.org/x/crypto v0.56.0\n"},
+		{name: "upstream version pin above target preserved", requirement: "v0.52.0", replacement: "replace golang.org/x/crypto => golang.org/x/crypto v0.57.0\n"},
+		{name: "upstream version pin below target with older compiler skipped", requirement: "v0.57.0", replacement: "replace golang.org/x/crypto => golang.org/x/crypto v0.54.0\n", goVersion: "go1.25.0"},
+		{name: "upstream fork replacement preserved", requirement: "v0.52.0", replacement: "replace golang.org/x/crypto => example.com/crypto v0.54.0\n"},
+		{name: "upstream versioned replacement preserved", requirement: "v0.52.0", replacement: "replace golang.org/x/crypto v0.52.0 => golang.org/x/crypto v0.54.0\n"},
+		{name: "local replacement wins over upstream version pin", requirement: "v0.57.0", replacement: "replace golang.org/x/crypto => golang.org/x/crypto v0.54.0\n", local: "-replace golang.org/x/crypto=golang.org/x/crypto@v0.55.0"},
 		{name: "incompatible compiler skipped", requirement: "v0.52.0", goVersion: "go1.25.0"},
 		{name: "local bypasses global Go requirement", requirement: "v0.52.0", local: "-replace golang.org/x/crypto=../crypto", goVersion: "go1.25.0"},
 	} {
@@ -184,6 +191,37 @@ func TestWorkspace(t *testing.T) {
 	got, err = plan(testPolicy(), directory, local, "go1.26.9", true)
 	if err != nil || len(got) != 0 {
 		t.Fatalf("workspace replacement plan = %v, error = %v", got, err)
+	}
+}
+
+func TestWorkspaceRaisesLowerVersionPin(t *testing.T) {
+	directory := t.TempDir()
+	writeFile(t, filepath.Join(directory, "go.work"), "go 1.26.0\nuse ./first\nreplace golang.org/x/crypto => golang.org/x/crypto v0.54.0\n")
+	writeFile(t, filepath.Join(directory, "first/go.mod"), "module example.com/first\ngo 1.22.0\nrequire golang.org/x/crypto v0.57.0\n")
+	got, err := plan(testPolicy(), directory, filepath.Join(directory, "missing"), "go1.26.9", true)
+	want := []string{"-replace=golang.org/x/crypto=golang.org/x/crypto@v0.56.0"}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("workspace plan = %v, error = %v, want %v", got, err, want)
+	}
+}
+
+func TestWorkspaceReplacementOverridesMember(t *testing.T) {
+	for _, test := range []struct {
+		name, workPin, member string
+		want                  []string
+	}{
+		{name: "newer workspace pin preserved", workPin: "v0.57.0", member: "golang.org/x/crypto v0.54.0"},
+		{name: "older workspace pin raised", workPin: "v0.54.0", member: "../crypto", want: []string{"-replace=golang.org/x/crypto=golang.org/x/crypto@v0.56.0"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			directory := t.TempDir()
+			writeFile(t, filepath.Join(directory, "go.work"), "go 1.26.0\nuse ./first\nreplace golang.org/x/crypto => golang.org/x/crypto "+test.workPin+"\n")
+			writeFile(t, filepath.Join(directory, "first/go.mod"), "module example.com/first\ngo 1.22.0\nrequire golang.org/x/crypto v0.57.0\nreplace golang.org/x/crypto => "+test.member+"\n")
+			got, err := plan(testPolicy(), directory, filepath.Join(directory, "missing"), "go1.26.9", true)
+			if err != nil || !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("workspace plan = %v, error = %v, want %v", got, err, test.want)
+			}
+		})
 	}
 }
 

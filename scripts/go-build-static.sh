@@ -2,9 +2,9 @@
 
 if [ "${GOFIPS140+x}" = x ]; then
   case "$GOFIPS140" in
-    v1.0.0|v1.26.0|certified) ;;
+    v1.26.0|certified) ;;
     *)
-      echo "GOFIPS140=${GOFIPS140}: expected v1.0.0, v1.26.0, or certified" >&2
+      echo "GOFIPS140=${GOFIPS140}: expected v1.26.0 or certified" >&2
       exit 1
       ;;
   esac
